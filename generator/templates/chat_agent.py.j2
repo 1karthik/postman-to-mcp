@@ -3,6 +3,8 @@
 
 import json
 import logging
+import sys
+from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
@@ -15,28 +17,48 @@ logger = logging.getLogger("chat_agent")
 class MCPClient:
     """Connects to MCP server and discovers tools."""
 
-    def __init__(self, server_script: str = "server.py"):
-        self.server_params = StdioServerParameters(
-            command="python",
-            args=[server_script],
-        )
+    def __init__(self):
         self.session: ClientSession | None = None
         self.tools: dict[str, Any] = {}
+        self._stdio: Any = None
 
-    async def __aenter__(self):
-        transport = await stdio_client(self.server_params).__aenter__()
-        read, write = transport
+    async def connect(self):
+        """Connect to the MCP server subprocess."""
+        project_root = Path(__file__).resolve().parent.parent
+        server_script = project_root / "mcp_server" / "server.py"
+
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=[str(server_script)],
+        )
+
+        self._stdio = stdio_client(params)
+        read, write = await self._stdio.__aenter__()
         self.session = await ClientSession(read, write).__aenter__()
         await self.session.initialize()
+
         response = await self.session.list_tools()
         for tool in response.tools:
             self.tools[tool.name] = tool
             logger.info("Discovered tool: %s — %s", tool.name, tool.description)
-        return self
 
-    async def __aexit__(self, *args):
+    async def disconnect(self):
+        """Disconnect cleanly, suppressing expected shutdown errors."""
+        errs = []
         if self.session:
-            await self.session.__aexit__(*args)
+            try:
+                await self.session.__aexit__(None, None, None)
+            except Exception as e:
+                errs.append(str(e))
+            self.session = None
+        if self._stdio:
+            try:
+                await self._stdio.__aexit__(None, None, None)
+            except Exception as e:
+                errs.append(str(e))
+            self._stdio = None
+        if errs:
+            logger.debug("Non-fatal cleanup errors: %s", errs)
 
     async def call_tool(self, tool_name: str, arguments: dict) -> Any:
         if tool_name not in self.tools:
@@ -63,9 +85,10 @@ class ReActAgent:
                 f"  Parameters:\n" + "\n".join(params)
             )
 
+        desc = "\n".join(tool_descriptions)
         return f"""You are an API assistant with access to the following tools:
 
-{tool_descriptions}
+{desc}
 
 Use the following format:
 Question: the input question
@@ -121,13 +144,15 @@ Final Answer: the final response to the user
 
 
 async def main():
-    import sys
     query = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else "What APIs are available?"
-
-    async with MCPClient() as mcp_client:
-        agent = ReActAgent(mcp_client)
+    client = MCPClient()
+    try:
+        await client.connect()
+        agent = ReActAgent(client)
         answer = await agent.run(query)
         print(answer)
+    finally:
+        await client.disconnect()
 
 
 if __name__ == "__main__":
