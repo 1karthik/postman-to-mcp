@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""Chat agent that connects to the MCP server and uses ReAct-style tool calling."""
+"""Chat agent that connects to the MCP server and executes tools.
 
+Usage:
+  python agent.py "tool_name arg1=val1 arg2=val2"
+  python agent.py                     # interactive mode
+"""
+
+import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -60,111 +67,162 @@ class MCPClient:
         if errs:
             logger.debug("Non-fatal cleanup errors: %s", errs)
 
-    async def call_tool(self, tool_name: str, arguments: dict) -> Any:
+    async def call_tool(self, tool_name: str, arguments: dict) -> str:
         if tool_name not in self.tools:
-            raise ValueError(f"Unknown tool: {tool_name}")
+            available = ", ".join(self.tools.keys())
+            return f"Unknown tool '{tool_name}'. Available: {available}"
         result = await self.session.call_tool(tool_name, arguments)
-        return result.content
+        content = result.content
+        if isinstance(content, list):
+            return "".join(str(c.text) for c in content if hasattr(c, "text"))
+        return str(content)
 
-
-class ReActAgent:
-    """Simple ReAct agent that uses MCP tools to answer queries."""
-
-    def __init__(self, mcp_client: MCPClient):
-        self.mcp = mcp_client
-
-    def _build_system_prompt(self) -> str:
-        tool_descriptions = []
-        for name, tool in self.mcp.tools.items():
+    def format_tool_help(self) -> str:
+        """Return a formatted list of available tools."""
+        lines = ["Available tools:"]
+        for name, tool in self.tools.items():
+            desc = tool.description or "No description"
             params = []
             if tool.inputSchema and "properties" in tool.inputSchema:
                 for pname, pschema in tool.inputSchema["properties"].items():
-                    params.append(f"  - {pname}: {pschema.get('type', 'unknown')}")
-            tool_descriptions.append(
-                f"Tool: {name}\n  Description: {tool.description or 'No description'}\n"
-                f"  Parameters:\n" + "\n".join(params)
-            )
+                    ptype = pschema.get("type", "string")
+                    required = pname in tool.inputSchema.get("required", [])
+                    marker = " (required)" if required else ""
+                    params.append(f"      {pname}: {ptype}{marker}")
+            lines.append(f"\n  {name}")
+            lines.append(f"    {desc}")
+            if params:
+                lines.extend(params)
+        return "\n".join(lines)
 
-        desc = "\n".join(tool_descriptions)
-        return f"""You are an API assistant with access to the following tools:
 
-{desc}
+def parse_kv_args(raw: str) -> dict:
+    """Parse 'key=val key2=val2' into a dict. Supports quoted values."""
+    args = {}
+    for match in re.finditer(r'(\w+)=(?:"([^"]*)"|(\S+))', raw):
+        key, val_quoted, val_unquoted = match.groups()
+        args[key] = val_quoted if val_quoted is not None else val_unquoted
+    return args
 
-Use the following format:
-Question: the input question
-Thought: what you need to do
-Action: the tool name to call
-Action Input: JSON arguments for the tool
-Observation: the result of the tool call
-... (repeat Thought/Action/Action Input/Observation as needed)
-Thought: I now have the final answer
-Final Answer: the final response to the user
-"""
 
-    async def run(self, user_query: str) -> str:
-        """Process a user query using ReAct loop."""
-        system_prompt = self._build_system_prompt()
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_query},
-        ]
+def match_tool(query: str, tools: dict) -> tuple[str | None, dict]:
+    """Try to match a query to a tool name and extract arguments."""
+    clean = query.strip()
 
-        max_steps = 10
-        for step in range(max_steps):
-            response = self._llm_call(messages)
-            messages.append({"role": "assistant", "content": response})
+    # Exact match
+    if clean in tools:
+        return clean, {}
 
-            if "Final Answer:" in response:
-                final = response.split("Final Answer:")[-1].strip()
-                return final
+    # Match by prefix (tool name followed by space)
+    for name in tools:
+        if clean.startswith(name + " ") or clean.startswith(name + "\t"):
+            rest = clean[len(name):].strip()
+            args = parse_kv_args(rest)
+            return name, args
 
-            if "Action:" in response and "Action Input:" in response:
-                try:
-                    action_line = response.split("Action:")[1].split("\n")[0].strip()
-                    input_line = response.split("Action Input:")[1].split("\n")[0].strip()
-                    arguments = json.loads(input_line)
-                    result = await self.mcp.call_tool(action_line, arguments)
-                    obs = str(result)
-                    messages.append({"role": "user", "content": f"Observation: {obs}"})
-                except Exception as e:
-                    messages.append({"role": "user", "content": f"Observation: Error: {e}"})
+    # Match by partial name (longest common prefix)
+    matches = [n for n in tools if n.startswith(clean) or clean.startswith(n)]
+    if len(matches) == 1:
+        return matches[0], {}
 
-        return "I was unable to complete the request within the allowed steps."
+    return None, {}
 
-    def _llm_call(self, messages: list) -> str:
-        """Local LLM call via LangChain/Ollama."""
-        try:
-            from langchain_ollama import ChatOllama
-            llm = ChatOllama(model="{{ llm_model }}", base_url="{{ llm_base_url }}")
-            result = llm.invoke(messages)
-            return result.content
-        except ImportError:
-            logger.warning("langchain-ollama not installed")
-            return self._fallback_response("LLM library not installed")
-        except Exception as e:
-            logger.warning("LLM call failed: %s", e)
-            return self._fallback_response(str(e))
 
-    def _fallback_response(self, reason: str) -> str:
-        """Return a fallback action when the LLM is unavailable."""
-        tools_list = ", ".join(self.mcp.tools.keys()) if self.mcp.tools else "none"
-        return (
-            f"Action: none\n"
-            f"Final Answer: The LLM backend is unavailable ({reason}).\n"
-            f"Available tools: {tools_list}\n"
-            f"To use them, start Ollama (ollama serve) and pull the model, "
-            f"or call the MCP server directly."
+async def execute_direct(client: MCPClient, query: str) -> str:
+    """Execute a tool directly by name, no LLM needed."""
+    tool_name, args = match_tool(query, client.tools)
+    if tool_name:
+        result = await client.call_tool(tool_name, args)
+        return result
+    return None  # no match
+
+
+async def try_llm(client: MCPClient, query: str) -> str:
+    """Try to use LLM for natural language queries. Falls back gracefully."""
+    try:
+        from langchain_ollama import ChatOllama
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        prompt = (
+            "You have access to these API tools:\n"
+            + client.format_tool_help() + "\n\n"
+            + "If the user asks something that matches a tool, respond with:\n"
+            + "TOOL: <tool_name>\nARGS: <json arguments>\n\n"
+            + "Otherwise, explain what you can do."
         )
+        llm = ChatOllama(model="{{ llm_model }}", base_url="{{ llm_base_url }}")
+        result = llm.invoke([SystemMessage(content=prompt), HumanMessage(content=query)])
+        text = result.content.strip()
+
+        # Parse tool call from LLM response
+        for line in text.splitlines():
+            if line.startswith("TOOL:"):
+                name = line.split("TOOL:")[1].strip()
+                return await client.call_tool(name, {})
+            if line.startswith("ARGS:"):
+                args_str = line.split("ARGS:")[1].strip()
+                return json.dumps(json.loads(args_str), indent=2)
+
+        return text
+    except ImportError:
+        return None
+    except Exception as e:
+        return f"LLM error: {e}"
 
 
 async def main():
-    query = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else "What APIs are available?"
     client = MCPClient()
     try:
         await client.connect()
-        agent = ReActAgent(client)
-        answer = await agent.run(query)
-        print(answer)
+
+        if len(sys.argv) > 1:
+            # Single query mode
+            query = " ".join(sys.argv[1:]).strip()
+            result = await execute_direct(client, query)
+            if result is not None:
+                print(result)
+                return
+            result = await try_llm(client, query)
+            if result is not None:
+                print(result)
+                return
+            print(f"No matching tool for: {query}")
+            print(client.format_tool_help())
+            return
+
+        # Interactive mode
+        print(client.format_tool_help())
+        print("\nEnter a tool name (with optional args) or ask a question.")
+        print("Examples:")
+        for name in list(client.tools.keys())[:3]:
+            print(f"  {name}")
+        print("  exit / Ctrl+C to quit")
+
+        while True:
+            try:
+                query = input("> ").strip()
+                if not query or query.lower() in ("exit", "quit"):
+                    break
+
+                result = await execute_direct(client, query)
+                if result is not None:
+                    print(result)
+                    continue
+
+                result = await try_llm(client, query)
+                if result is not None:
+                    print(result)
+                    continue
+
+                print(f"Could not understand: {query}")
+                print(client.format_tool_help())
+
+            except KeyboardInterrupt:
+                print()
+                break
+            except Exception as e:
+                print(f"Error: {e}")
+
     finally:
         await client.disconnect()
 

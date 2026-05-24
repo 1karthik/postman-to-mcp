@@ -129,6 +129,7 @@ def test_project_generator_chat_agent(tmp_path: Path):
     generate_project(SAMPLE_COLLECTION, SAMPLE_RUNTIME, output_dir)
 
     agent_content = (output_dir / "chat_agent" / "agent.py").read_text()
-    assert "ReActAgent" in agent_content
     assert "MCPClient" in agent_content
-    assert "langchain_ollama" in agent_content
+    assert "execute_direct" in agent_content
+    assert "try_llm" in agent_content
+    assert "format_tool_help" in agent_content
