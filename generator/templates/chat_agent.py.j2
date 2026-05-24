@@ -139,8 +139,22 @@ Final Answer: the final response to the user
             result = llm.invoke(messages)
             return result.content
         except ImportError:
-            logger.warning("langchain-ollama not available, using fallback")
-            return "Action: none\nFinal Answer: LLM backend unavailable."
+            logger.warning("langchain-ollama not installed")
+            return self._fallback_response("LLM library not installed")
+        except Exception as e:
+            logger.warning("LLM call failed: %s", e)
+            return self._fallback_response(str(e))
+
+    def _fallback_response(self, reason: str) -> str:
+        """Return a fallback action when the LLM is unavailable."""
+        tools_list = ", ".join(self.mcp.tools.keys()) if self.mcp.tools else "none"
+        return (
+            f"Action: none\n"
+            f"Final Answer: The LLM backend is unavailable ({reason}).\n"
+            f"Available tools: {tools_list}\n"
+            f"To use them, start Ollama (ollama serve) and pull the model, "
+            f"or call the MCP server directly."
+        )
 
 
 async def main():
