@@ -1,0 +1,35 @@
+version: "3.8"
+
+services:
+  mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: python -m mcp_server.server
+    environment:
+      - BASE_URL={{ base_url }}
+      {% if has_bearer %}- BEARER_TOKEN=${BEARER_TOKEN}{% endif %}
+      {% if has_api_key %}- API_KEY=${API_KEY}{% endif %}
+      - MCP_TRANSPORT=sse
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./certs:/app/certs:ro
+    env_file:
+      - .env
+
+  chat-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: python -m chat_agent.agent
+    environment:
+      - MCP_SERVER_URL=http://mcp-server:8000
+    depends_on:
+      - mcp-server
+    env_file:
+      - .env
+    stdin_open: true
+    tty: true

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Chat agent that connects to the MCP server and uses ReAct-style tool calling."""
+
+import json
+import logging
+from typing import Any
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("chat_agent")
+
+
+class MCPClient:
+    """Connects to MCP server and discovers tools."""
+
+    def __init__(self, server_script: str = "server.py"):
+        self.server_params = StdioServerParameters(
+            command="python",
+            args=[server_script],
+        )
+        self.session: ClientSession | None = None
+        self.tools: dict[str, Any] = {}
+
+    async def __aenter__(self):
+        transport = await stdio_client(self.server_params).__aenter__()
+        read, write = transport
+        self.session = await ClientSession(read, write).__aenter__()
+        await self.session.initialize()
+        response = await self.session.list_tools()
+        for tool in response.tools:
+            self.tools[tool.name] = tool
+            logger.info("Discovered tool: %s — %s", tool.name, tool.description)
+        return self
+
+    async def __aexit__(self, *args):
+        if self.session:
+            await self.session.__aexit__(*args)
+
+    async def call_tool(self, tool_name: str, arguments: dict) -> Any:
+        if tool_name not in self.tools:
+            raise ValueError(f"Unknown tool: {tool_name}")
+        result = await self.session.call_tool(tool_name, arguments)
+        return result.content
+
+
+class ReActAgent:
+    """Simple ReAct agent that uses MCP tools to answer queries."""
+
+    def __init__(self, mcp_client: MCPClient):
+        self.mcp = mcp_client
+
+    def _build_system_prompt(self) -> str:
+        tool_descriptions = []
+        for name, tool in self.mcp.tools.items():
+            params = []
+            if tool.inputSchema and "properties" in tool.inputSchema:
+                for pname, pschema in tool.inputSchema["properties"].items():
+                    params.append(f"  - {pname}: {pschema.get('type', 'unknown')}")
+            tool_descriptions.append(
+                f"Tool: {name}\n  Description: {tool.description or 'No description'}\n"
+                f"  Parameters:\n" + "\n".join(params)
+            )
+
+        return f"""You are an API assistant with access to the following tools:
+
+{tool_descriptions}
+
+Use the following format:
+Question: the input question
+Thought: what you need to do
+Action: the tool name to call
+Action Input: JSON arguments for the tool
+Observation: the result of the tool call
+... (repeat Thought/Action/Action Input/Observation as needed)
+Thought: I now have the final answer
+Final Answer: the final response to the user
+"""
+
+    async def run(self, user_query: str) -> str:
+        """Process a user query using ReAct loop."""
+        system_prompt = self._build_system_prompt()
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_query},
+        ]
+
+        max_steps = 10
+        for step in range(max_steps):
+            response = self._llm_call(messages)
+            messages.append({"role": "assistant", "content": response})
+
+            if "Final Answer:" in response:
+                final = response.split("Final Answer:")[-1].strip()
+                return final
+
+            if "Action:" in response and "Action Input:" in response:
+                try:
+                    action_line = response.split("Action:")[1].split("\n")[0].strip()
+                    input_line = response.split("Action Input:")[1].split("\n")[0].strip()
+                    arguments = json.loads(input_line)
+                    result = await self.mcp.call_tool(action_line, arguments)
+                    obs = str(result)
+                    messages.append({"role": "user", "content": f"Observation: {obs}"})
+                except Exception as e:
+                    messages.append({"role": "user", "content": f"Observation: Error: {e}"})
+
+        return "I was unable to complete the request within the allowed steps."
+
+    def _llm_call(self, messages: list) -> str:
+        """Local LLM call via LangChain/Ollama."""
+        try:
+            from langchain_ollama import ChatOllama
+            llm = ChatOllama(model="{{ llm_model }}", base_url="{{ llm_base_url }}")
+            result = llm.invoke(messages)
+            return result.content
+        except ImportError:
+            logger.warning("langchain-ollama not available, using fallback")
+            return "Action: none\nFinal Answer: LLM backend unavailable."
+
+
+async def main():
+    import sys
+    query = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else "What APIs are available?"
+
+    async with MCPClient() as mcp_client:
+        agent = ReActAgent(mcp_client)
+        answer = await agent.run(query)
+        print(answer)
+
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(main())

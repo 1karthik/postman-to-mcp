@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Centralized HTTP execution layer with certificate support and retries."""
+
+import json
+import logging
+from typing import Any, Optional
+
+import requests
+from requests_pkcs12 import Pkcs12Adapter
+
+from config import Settings
+
+logger = logging.getLogger("http_client")
+
+
+class HttpClient:
+    """Enterprise HTTP client supporting PFX/PEM certs, retries, and timeouts."""
+
+    def __init__(self, config: Settings):
+        self.config = config
+        self._session: Optional[requests.Session] = None
+
+    def _get_session(self) -> requests.Session:
+        if self._session is not None:
+            return self._session
+
+        session = requests.Session()
+        session.verify = self.config.ssl_verify
+
+        if self.config.ca_bundle_path:
+            session.verify = self.config.ca_bundle_path
+
+        if self.config.pfx_path:
+            try:
+                adapter = Pkcs12Adapter(
+                    pkcs12_filename=self.config.pfx_path,
+                    pkcs12_password=self.config.pfx_password,
+                )
+                session.mount("https://", adapter)
+                logger.info("PFX certificate loaded from %s", self.config.pfx_path)
+            except Exception as e:
+                logger.error("Failed to load PFX certificate: %s", e)
+                raise
+
+        if self.config.cert_path and self.config.key_path:
+            session.cert = (self.config.cert_path, self.config.key_path)
+
+        self._session = session
+        return session
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        params: Optional[dict] = None,
+        json_body: Optional[Any] = None,
+        headers: Optional[dict] = None,
+    ) -> Any:
+        """Execute an HTTP request with retries and full error handling."""
+        base = self.config.base_url.rstrip("/")
+        url = f"{base}{path}"
+
+        merged_headers = {}
+        if self.config.api_key:
+            merged_headers["X-API-Key"] = self.config.api_key
+        if self.config.bearer_token:
+            merged_headers["Authorization"] = f"Bearer {self.config.bearer_token}"
+        if headers:
+            merged_headers.update(headers)
+
+        content_type = merged_headers.pop("Content-Type", None) or merged_headers.pop("content-type", None)
+
+        session = self._get_session()
+        last_error = None
+
+        for attempt in range(self.config.retry_count + 1):
+            try:
+                logger.debug(
+                    "Request [%d/%d] %s %s",
+                    attempt + 1,
+                    self.config.retry_count + 1,
+                    method,
+                    url,
+                )
+                response = session.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json=json_body,
+                    headers=merged_headers,
+                    timeout=self.config.timeout,
+                )
+                response.raise_for_status()
+                if not response.text.strip():
+                    return {}
+                try:
+                    return response.json()
+                except (json.JSONDecodeError, ValueError):
+                    return response.text
+
+            except requests.exceptions.SSLError as e:
+                logger.error("SSL error: %s", e)
+                raise
+            except requests.exceptions.RequestException as e:
+                last_error = e
+                logger.warning(
+                    "Attempt %d failed: %s",
+                    attempt + 1,
+                    e,
+                )
+                if attempt < self.config.retry_count:
+                    import time
+                    time.sleep(1 * (attempt + 1))
+
+        raise last_error or RuntimeError("Request failed after all retries")

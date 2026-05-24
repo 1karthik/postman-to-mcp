@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+generated_project/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+*.zip
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
