@@ -20,16 +20,16 @@ class Settings(BaseSettings):
     mcp_transport: str = "stdio"
 
     # Authentication
-    {% if has_bearer %}bearer_token: Optional[str] = None{% endif %}
-    {% if has_api_key %}api_key: Optional[str] = None{% endif %}
+    bearer_token: Optional[str] = None
+    api_key: Optional[str] = None
 
     # Certificate (PFX)
-    {% if has_pfx %}pfx_path: Optional[str] = None
-    pfx_password: Optional[str] = None{% endif %}
+    pfx_path: Optional[str] = None
+    pfx_password: Optional[str] = None
 
     # Certificate (PEM)
-    {% if has_pem %}cert_path: Optional[str] = None
-    key_path: Optional[str] = None{% endif %}
+    cert_path: Optional[str] = None
+    key_path: Optional[str] = None
 
     # SSL
     ca_bundle_path: Optional[str] = None
