@@ -2,19 +2,121 @@
 
 Convert a Postman collection into a fully runnable enterprise-grade MCP server and AI chat agent.
 
-## Overview
+## Architecture Flow
 
-```mermaid
-flowchart LR
-    A[Postman Collection] --> B[Parser]
-    B --> C[MCP Generator]
-    B --> D[Chat Agent Generator]
-    C --> E[Generated MCP Server]
-    D --> F[Generated Chat Agent]
-    E --> G[Enterprise API]
-    F --> E
-    H[Validation Agent] --> C
-    H --> D
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                        GENERATOR (Streamlit UI / CLI)                    │
+│                                                                          │
+│  ┌──────────────┐    ┌──────────────┐    ┌────────────────────────┐     │
+│  │ Postman      │───→│  Parser      │───→│  Internal Model        │     │
+│  │ Collection   │    │  (v2.1 JSON) │    │  (endpoints, schemas,  │     │
+│  │ .json        │    │              │    │   auth, variables)     │     │
+│  └──────────────┘    └──────────────┘    └───────────┬────────────┘     │
+│                                                       │                  │
+│           ┌───────────────────────────────────────────┼──────────┐       │
+│           │                    ┌──────────────────────▼──────┐   │       │
+│           │                    │  Description Generator       │   │       │
+│           │                    │                              │   │       │
+│           │         ┌─────────▼─────────┐  ┌───────────────┐  │   │       │
+│           │         │ Deterministic     │  │ LLM (optional) │  │   │       │
+│           │         │ (method + path)   │  │ OpenAI/Ollama  │  │   │       │
+│           │         │ Always available  │  │ Richer descs   │  │   │       │
+│           │         └─────────┬─────────┘  └───────┬───────┘  │   │       │
+│           │                   └──────┬──────────────┘          │   │       │
+│           │                      ┌───▼────┐                    │   │       │
+│           │                      │  Best  │                    │   │       │
+│           │                      │  desc  │                    │   │       │
+│           │                      └───┬────┘                    │   │       │
+│           └──────────────────────────┼──────────────────────────┘   │       │
+│                                      │                              │       │
+│                         ┌────────────▼─────────────┐                │       │
+│                         │  Jinja2 Template Engine   │                │       │
+│                         │                           │                │       │
+│                         │  mcp_server.py.j2         │                │       │
+│                         │  http_client.py.j2        │                │       │
+│                         │  config.py.j2             │                │       │
+│                         │  chat_agent.py.j2         │                │       │
+│                         │  env.j2 / Dockerfile.j2   │                │       │
+│                         └────────────┬──────────────┘                │       │
+│                                      │                              │       │
+│                         ┌────────────▼──────────────┐               │       │
+│                         │   Validation Agent         │               │       │
+│                         │                             │               │       │
+│                         │  Generate → Launch MCP     │               │       │
+│                         │  → Test tools → Detect     │               │       │
+│                         │  → Auto-fix → Retry        │               │       │
+│                         └────────────┬──────────────┘               │       │
+└──────────────────────────────────────┼──────────────────────────────────────┘
+                                       │
+                          ┌────────────▼──────────────────────────┐
+                          │         GENERATED PROJECT              │
+                          │                                       │
+                          │  generated_project/                   │
+                          │  ├── mcp_server/                      │
+                          │  │   ├── server.py     (FastMCP)      │
+                          │  │   ├── http_client.py (retries,     │
+                          │  │   │                  SSL, PFX)     │
+                          │  │   └── config.py     (Pydantic)     │
+                          │  ├── chat_agent/                      │
+                          │  │   └── agent.py     (LLM + direct)  │
+                          │  ├── certs/          (TLS certs)      │
+                          │  ├── .env            (runtime config) │
+                          │  └── docker-compose.yml               │
+                          └────────────────┬──────────────────────┘
+                                           │
+              ┌────────────────────────────┼────────────────────────────┐
+              │                            │                            │
+              ▼                            ▼                            ▼
+   ┌────────────────────┐    ┌────────────────────┐    ┌──────────────────┐
+   │    MCP Server      │    │    Chat Agent       │    │  Enterprise API  │
+   │                    │    │                     │    │                  │
+   │  python server.py  │    │  python agent.py    │───→│  Real HTTP calls │
+   │                    │    │                     │    │  with certs/auth │
+   │  Exposes tools via │    │  1. LLM (primary)   │    └──────────────────┘
+   │  stdio/SSE         │    │  2. Direct match    │
+   └────────────────────┘    │     (fallback)      │
+                             └────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                     CHAT AGENT DECISION FLOW                                 │
+│                                                                              │
+│  User: "get tests"                                                          │
+│       │                                                                      │
+│       ▼                                                                      │
+│  ┌─────────┐  NO      ┌──────────┐  YES                                     │
+│  │ Ollama  │─────────→│  Direct  │─────────→ Execute tool, return result     │
+│  │ running?│          │  Match   │                                           │
+│  └────┬────┘          │(keyword) │  NO                                       │
+│       │ YES           └────┬─────┘                                           │
+│       ▼                    │                                                 │
+│  ┌──────────┐              ▼                                                 │
+│  │   LLM    │       "No matching tool.                                      │
+│  │  parses  │       Available: ..."                                         │
+│  │  intent  │                                                                │
+│  │          │                                                                │
+│  │ Calls the│                                                                │
+│  │ right    │                                                                │
+│  │ tool max │                                                                │
+│  └──────────┘                                                                │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                     DESCRIPTION GENERATOR PRIORITY                          │
+│                                                                              │
+│  For each endpoint:                                                          │
+│                                                                              │
+│  1. LLM description (OpenAI or Ollama)  ── if available                      │
+│  2. Postman collection description      ── if present in .json               │
+│  3. Deterministic generator             ── always (method + path parsing)    │
+│  4. Endpoint name                       ── last resort                       │
+│                                                                              │
+│  Examples:                                                                   │
+│    GET  /users         → "Retrieve all users"                                │
+│    POST /users         → "Create a new user"                                 │
+│    GET  /users/:id     → "Retrieve a user by id"                             │
+│    GET  /api/v1/pets   → "Retrieve all pets"                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Features

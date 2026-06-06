@@ -264,6 +264,9 @@ def run_generation(
         return gen_path
 
 
+import asyncio
+
+
 def run_validation_flow(parsed, runtime, output_dir):
     """Run validation with progress display."""
     with st.spinner("Running validation (generate → launch → test → detect → fix → retry)..."):
@@ -273,7 +276,7 @@ def run_validation_flow(parsed, runtime, output_dir):
             output_dir=output_dir,
             max_retries=2,
         )
-        result = agent.run()
+        result = asyncio.run(agent.run())
         st.session_state.validation_result = result
         return result
 
