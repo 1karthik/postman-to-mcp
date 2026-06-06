@@ -194,13 +194,13 @@ async def main():
         await client.connect()
 
         if len(sys.argv) > 1:
-            # Single query mode
+            # Single query mode: LLM first, direct match as fallback
             query = " ".join(sys.argv[1:]).strip()
-            result = await execute_direct(client, query)
+            result = await try_llm(client, query)
             if result is not None:
                 print(result)
                 return
-            result = await try_llm(client, query)
+            result = await execute_direct(client, query)
             if result is not None:
                 print(result)
                 return
@@ -210,10 +210,7 @@ async def main():
 
         # Interactive mode
         print(client.format_tool_help())
-        print("\nEnter a tool name (with optional args) or ask a question.")
-        print("Examples:")
-        for name in list(client.tools.keys())[:3]:
-            print(f"  {name}")
+        print("\nAsk a question, type a tool name, or exit.")
         print("  exit / Ctrl+C to quit")
 
         while True:
@@ -222,12 +219,12 @@ async def main():
                 if not query or query.lower() in ("exit", "quit"):
                     break
 
-                result = await execute_direct(client, query)
+                result = await try_llm(client, query)
                 if result is not None:
                     print(result)
                     continue
 
-                result = await try_llm(client, query)
+                result = await execute_direct(client, query)
                 if result is not None:
                     print(result)
                     continue
