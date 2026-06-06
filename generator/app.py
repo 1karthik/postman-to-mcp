@@ -62,20 +62,35 @@ def sidebar_upload():
         )
 
         st.divider()
-        st.header("2. LLM Configuration")
-        use_llm = st.toggle("Enable LLM descriptions (Qwen2.5-Coder)", value=False)
+        st.header("2. Description Enhancement")
+        st.caption("Tool descriptions are always generated. Optionally enhance with AI.")
+
+        use_ollama = st.toggle("Enhance with Ollama (Qwen2.5)", value=False)
         llm_model = st.text_input(
-            "Model", value="qwen2.5-coder:7b", disabled=not use_llm
+            "Ollama model", value="qwen2.5-coder:7b", disabled=not use_ollama
         )
         llm_url = st.text_input(
-            "Ollama URL", value="http://localhost:11434", disabled=not use_llm
+            "Ollama URL", value="http://localhost:11434", disabled=not use_ollama
+        )
+
+        use_openai = st.toggle("Enhance with OpenAI", value=False)
+        openai_key = st.text_input(
+            "OpenAI API Key", type="password", disabled=not use_openai
+        )
+        openai_model = st.text_input(
+            "OpenAI model", value="gpt-4o-mini", disabled=not use_openai
         )
 
         st.divider()
         st.header("3. Validation")
         run_validation = st.toggle("Run validation after generation", value=True)
 
-        return collection_file, env_file, use_llm, llm_model, llm_url, run_validation
+        return (
+            collection_file, env_file,
+            use_ollama, llm_model, llm_url,
+            use_openai, openai_key, openai_model,
+            run_validation,
+        )
 
 
 def render_config_form(parsed: PostmanCollectionData):
@@ -192,25 +207,47 @@ def run_generation(
     parsed: PostmanCollectionData,
     runtime: RuntimeConfig,
     output_dir: Path,
-    use_llm: bool,
-    llm_model: str,
-    llm_url: str,
+    use_ollama: bool = False,
+    llm_model: str = "qwen2.5-coder:7b",
+    llm_url: str = "http://localhost:11434",
+    use_openai: bool = False,
+    openai_key: str = "",
+    openai_model: str = "gpt-4o-mini",
 ):
-    """Run project generation with optional LLM enhancement."""
+    """Run project generation with always-on deterministic descriptions + optional LLM."""
+    from generator.utils.description_generator import (
+        generate_descriptions_for_collection,
+    )
+
     llm_descriptions = None
-    if use_llm:
-        with st.spinner("Generating LLM-enhanced descriptions..."):
+
+    if use_openai and openai_key:
+        with st.spinner(f"Enhancing descriptions with OpenAI ({openai_model})..."):
             try:
-                from generator.llm.llm_client import generate_descriptions
-                llm_descriptions = generate_descriptions(
-                    parsed, llm_model=llm_model, llm_base_url=llm_url
+                llm_descriptions = generate_descriptions_for_collection(
+                    parsed.endpoints,
+                    use_openai=True,
+                    openai_api_key=openai_key,
+                    openai_model=openai_model,
                 )
                 if llm_descriptions:
-                    st.success(
-                        f"Generated {len(llm_descriptions)} LLM descriptions"
-                    )
+                    st.success(f"Enhanced {len(llm_descriptions)} descriptions with OpenAI")
             except Exception as e:
-                st.warning(f"LLM description generation failed: {e}")
+                st.warning(f"OpenAI description enhancement failed: {e}")
+
+    elif use_ollama:
+        with st.spinner(f"Enhancing descriptions with Ollama ({llm_model})..."):
+            try:
+                llm_descriptions = generate_descriptions_for_collection(
+                    parsed.endpoints,
+                    use_ollama=True,
+                    ollama_model=llm_model,
+                    ollama_base_url=llm_url,
+                )
+                if llm_descriptions:
+                    st.success(f"Enhanced {len(llm_descriptions)} descriptions with Ollama")
+            except Exception as e:
+                st.warning(f"Ollama description enhancement failed: {e}")
 
     with st.spinner("Generating MCP Server & Chat Agent..."):
         gen_path = generate_project(
@@ -220,7 +257,7 @@ def run_generation(
             llm_descriptions=llm_descriptions,
             llm_model=llm_model,
             llm_base_url=llm_url,
-            copy_certs=False,  # Already saved
+            copy_certs=False,
         )
         st.session_state.generated = True
         st.session_state.generated_path = gen_path
@@ -281,9 +318,12 @@ def main():
     )
 
     init_session_state()
-    collection_file, env_file, use_llm, llm_model, llm_url, run_val = (
-        sidebar_upload()
-    )
+    (
+        collection_file, env_file,
+        use_ollama, llm_model, llm_url,
+        use_openai, openai_key, openai_model,
+        run_val,
+    ) = sidebar_upload()
 
     if not collection_file:
         st.info(
@@ -367,7 +407,13 @@ def main():
 
         try:
             gen_path = run_generation(
-                parsed, runtime, output_dir, use_llm, llm_model, llm_url
+                parsed, runtime, output_dir,
+                use_ollama=use_ollama,
+                llm_model=llm_model,
+                llm_url=llm_url,
+                use_openai=use_openai,
+                openai_key=openai_key,
+                openai_model=openai_model,
             )
 
             if gen_path:

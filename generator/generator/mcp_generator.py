@@ -5,6 +5,7 @@ from typing import Optional
 from jinja2 import Environment, FileSystemLoader
 
 from generator.models import PostmanCollectionData, RuntimeConfig
+from generator.utils.description_generator import generate_description
 from generator.utils.naming import get_jinja2_filters
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,13 @@ def _prepare_context(
     endpoints = []
     for ep in collection.endpoints:
         ep_dict = ep.model_dump(exclude_none=True)
-        ep_dict["description"] = llm_descriptions.get(ep.id, ep.description or ep.name)
+        # Priority: LLM description > Postman description > deterministic gen > name
+        ep_dict["description"] = (
+            llm_descriptions.get(ep.id)
+            or ep.description
+            or generate_description(ep)
+            or ep.name
+        )
         ep_dict["id"] = ep.id
         if ep.request_body and ep.request_body.schema_:
             ep_dict["request_body"] = {
