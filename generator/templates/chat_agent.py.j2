@@ -106,24 +106,44 @@ def parse_kv_args(raw: str) -> dict:
 
 
 def match_tool(query: str, tools: dict) -> tuple[str | None, dict]:
-    """Try to match a query to a tool name and extract arguments."""
+    """Try to match a query to a tool name. Uses fuzzy keyword matching."""
     clean = query.strip()
+    if not clean:
+        return None, {}
 
-    # Exact match
-    if clean in tools:
-        return clean, {}
-
-    # Match by prefix (tool name followed by space)
+    # Exact match (case-insensitive)
     for name in tools:
-        if clean.startswith(name + " ") or clean.startswith(name + "\t"):
-            rest = clean[len(name):].strip()
-            args = parse_kv_args(rest)
-            return name, args
+        if name.lower() == clean.lower():
+            return name, {}
 
-    # Match by partial name (longest common prefix)
-    matches = [n for n in tools if n.startswith(clean) or clean.startswith(n)]
-    if len(matches) == 1:
-        return matches[0], {}
+    # Prefix match (tool name followed by arguments)
+    for name in tools:
+        if clean.lower().startswith(name.lower() + " "):
+            rest = clean[len(name):].strip()
+            return name, parse_kv_args(rest)
+
+    # Keyword match: rank tools by how many query words appear in their name
+    query_words = set(re.findall(r'[a-zA-Z]\w+', clean.lower()))
+    if query_words:
+        scored: list[tuple[int, str]] = []
+        for name in tools:
+            name_words = set(re.findall(r'[a-zA-Z]\w+', name.lower()))
+            overlap = len(query_words & name_words)
+            if overlap > 0:
+                scored.append((overlap, name))
+        if scored:
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            return scored[0][1], {}
+
+    # Keyword match against tool descriptions
+    scored = []
+    for name, tool in tools.items():
+        desc = (tool.description or "").lower()
+        if any(w in desc for w in query_words):
+            scored.append((sum(1 for w in query_words if w in desc), name))
+    if scored:
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        return scored[0][1], {}
 
     return None, {}
 
@@ -137,8 +157,8 @@ async def execute_direct(client: MCPClient, query: str) -> str:
     return None  # no match
 
 
-async def try_llm(client: MCPClient, query: str) -> str:
-    """Try to use LLM for natural language queries. Falls back gracefully."""
+async def try_llm(client: MCPClient, query: str) -> str | None:
+    """Try to use LLM for natural language queries. Returns None if unavailable."""
     try:
         from langchain_ollama import ChatOllama
         from langchain_core.messages import HumanMessage, SystemMessage
@@ -154,7 +174,6 @@ async def try_llm(client: MCPClient, query: str) -> str:
         result = llm.invoke([SystemMessage(content=prompt), HumanMessage(content=query)])
         text = result.content.strip()
 
-        # Parse tool call from LLM response
         for line in text.splitlines():
             if line.startswith("TOOL:"):
                 name = line.split("TOOL:")[1].strip()
@@ -164,10 +183,8 @@ async def try_llm(client: MCPClient, query: str) -> str:
                 return json.dumps(json.loads(args_str), indent=2)
 
         return text
-    except ImportError:
+    except Exception:
         return None
-    except Exception as e:
-        return f"LLM error: {e}"
 
 
 async def main():
