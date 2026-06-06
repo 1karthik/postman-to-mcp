@@ -122,28 +122,29 @@ def match_tool(query: str, tools: dict) -> tuple[str | None, dict]:
             rest = clean[len(name):].strip()
             return name, parse_kv_args(rest)
 
-    # Keyword match: rank tools by how many query words appear in their name
+    # Keyword match against tool descriptions (match by meaning/context)
     query_words = set(re.findall(r'[a-zA-Z]\w+', clean.lower()))
     if query_words:
-        scored: list[tuple[int, str]] = []
+        desc_scored: list[tuple[int, str]] = []
+        for name, tool in tools.items():
+            desc = (tool.description or "").lower()
+            match_count = sum(1 for w in query_words if w in desc)
+            if match_count > 0:
+                desc_scored.append((match_count, name))
+        if desc_scored:
+            desc_scored.sort(key=lambda x: (-x[0], x[1]))
+            return desc_scored[0][1], {}
+
+        # Last resort: keyword match on tool name
+        name_scored: list[tuple[int, str]] = []
         for name in tools:
             name_words = set(re.findall(r'[a-zA-Z]\w+', name.lower()))
             overlap = len(query_words & name_words)
             if overlap > 0:
-                scored.append((overlap, name))
-        if scored:
-            scored.sort(key=lambda x: (-x[0], x[1]))
-            return scored[0][1], {}
-
-    # Keyword match against tool descriptions
-    scored = []
-    for name, tool in tools.items():
-        desc = (tool.description or "").lower()
-        if any(w in desc for w in query_words):
-            scored.append((sum(1 for w in query_words if w in desc), name))
-    if scored:
-        scored.sort(key=lambda x: (-x[0], x[1]))
-        return scored[0][1], {}
+                name_scored.append((overlap, name))
+        if name_scored:
+            name_scored.sort(key=lambda x: (-x[0], x[1]))
+            return name_scored[0][1], {}
 
     return None, {}
 
