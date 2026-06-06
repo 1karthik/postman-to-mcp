@@ -61,8 +61,6 @@ def _prepare_context(
     if runtime.api_key:
         has_api_key = True
 
-    # Runtime overrides for auth tokens (values not included in generated config)
-    # but flags are set so the config template includes the fields
     return {
         "collection_name": collection.name,
         "base_url": runtime.base_url or collection.base_url or "",
@@ -71,6 +69,14 @@ def _prepare_context(
         "has_api_key": has_api_key,
         "has_pfx": has_pfx,
         "has_pem": has_pem,
+        # Actual runtime values for .env and config
+        "runtime_pfx_path": runtime.pfx_path or "",
+        "runtime_pfx_password": runtime.pfx_password or "",
+        "runtime_bearer_token": runtime.bearer_token or "",
+        "runtime_api_key": runtime.api_key or "",
+        "runtime_cert_path": runtime.cert_path or "",
+        "runtime_key_path": runtime.key_path or "",
+        "runtime_ca_bundle": runtime.ca_bundle_path or "",
     }
 
 
