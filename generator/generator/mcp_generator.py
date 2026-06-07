@@ -5,6 +5,7 @@ from typing import Optional
 from jinja2 import Environment, FileSystemLoader
 
 from generator.models import PostmanCollectionData, RuntimeConfig
+from generator.parser.schema_extractor import extract_body_config
 from generator.utils.description_generator import generate_description
 from generator.utils.naming import get_jinja2_filters
 
@@ -43,12 +44,21 @@ def _prepare_context(
             or ep.name
         )
         ep_dict["id"] = ep.id
-        if ep.request_body and ep.request_body.schema_:
-            ep_dict["request_body"] = {
-                "content_type": ep.request_body.content_type,
-                "schema": ep.request_body.schema_,
-                "example": ep.request_body.example,
-            }
+
+        # Extract body params from {{var}} placeholders
+        body = ep.request_body
+        if body and body.example:
+            ct = (body.content_type or "").lower()
+            if any(k in ct for k in ("json", "xml", "+xml", "text")):
+                body_config = extract_body_config(body.example)
+                ep_dict["request_body"] = {
+                    "content_type": body.content_type,
+                    "params": body_config["params"],
+                    "code": body_config["code"],
+                    "is_json": body_config["is_json"],
+                }
+            else:
+                ep_dict["request_body"] = None
         else:
             ep_dict["request_body"] = None
         endpoints.append(ep_dict)

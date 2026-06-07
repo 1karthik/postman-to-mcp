@@ -32,12 +32,8 @@ def {{ endpoint.id }}({% if endpoint.path_params %}
     {% for p in endpoint.path_params %}{{ p.name }}: str,{% endfor %}
 {% endif %}{% if endpoint.query_params %}
     {% for q in endpoint.query_params %}{{ q.name | to_python_var }}: {% if q.required %}str{% else %}str = ""{% endif %},{% endfor %}
-{% endif %}{% if endpoint.request_body and endpoint.request_body.schema %}
-    {% if endpoint.request_body.schema.properties %}
-        {% for prop_name, prop_schema in endpoint.request_body.schema.properties.items() %}
-            {{ prop_name | to_python_var }}: {% if prop_name in endpoint.request_body.schema.required %}{{ prop_schema | to_python_type }}{% else %}Optional[{{ prop_schema | to_python_type }}] = None{% endif %},
-        {% endfor %}
-    {% endif %}
+{% endif %}{% if endpoint.request_body and endpoint.request_body.params %}
+    {% for p in endpoint.request_body.params %}{{ p }}: str,{% endfor %}
 {% endif %}) -> str:
     """{{ endpoint.description or endpoint.name | replace('"', '\\"') }}"""
     {% if endpoint.path_params %}
@@ -58,19 +54,23 @@ def {{ endpoint.id }}({% if endpoint.path_params %}
     params = None
     {% endif %}
 
-    {% if endpoint.request_body and endpoint.request_body.schema and endpoint.request_body.schema.properties %}
-    body = {
-        {% for prop_name in endpoint.request_body.schema.properties %}
-        "{{ prop_name }}": {{ prop_name | to_python_var }},
-        {% endfor %}
-    }
+    {% if endpoint.request_body and endpoint.request_body.code %}
+    {% if endpoint.request_body.is_json %}
+    body = {{ endpoint.request_body.code }}
+    data_body = None
     {% else %}
     body = None
+    data_body = {{ endpoint.request_body.code }}
+    {% endif %}
+    {% else %}
+    body = None
+    data_body = None
     {% endif %}
 
     {% if endpoint.headers %}
     extra_headers = {
-        {% for h in endpoint.headers %}"{{ h.key }}": "{{ h.value | replace('"', '\\"') }}",
+        {% for h in endpoint.headers if h.key.lower() not in ('authorization', 'x-api-key', 'api-key', 'cookie', 'set-cookie', 'x-auth-token') %}
+        "{{ h.key }}": "{{ h.value | replace('"', '\\"') }}",
         {% endfor %}
     }
     {% else %}
@@ -83,6 +83,7 @@ def {{ endpoint.id }}({% if endpoint.path_params %}
             path=path,
             params=params,
             json_body=body,
+            data_body=data_body,
             headers=extra_headers,
         )
         return json.dumps(result, indent=2, default=str)

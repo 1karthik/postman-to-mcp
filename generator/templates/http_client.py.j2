@@ -54,6 +54,7 @@ class HttpClient:
         path: str,
         params: Optional[dict] = None,
         json_body: Optional[Any] = None,
+        data_body: Optional[Any] = None,
         headers: Optional[dict] = None,
     ) -> Any:
         """Execute an HTTP request with retries and full error handling."""
@@ -61,12 +62,12 @@ class HttpClient:
         url = f"{base}{path}"
 
         merged_headers = {}
+        if headers:
+            merged_headers.update(headers)
         if self.config.api_key:
             merged_headers["X-API-Key"] = self.config.api_key
         if self.config.bearer_token:
             merged_headers["Authorization"] = f"Bearer {self.config.bearer_token}"
-        if headers:
-            merged_headers.update(headers)
 
         content_type = merged_headers.pop("Content-Type", None) or merged_headers.pop("content-type", None)
 
@@ -82,13 +83,16 @@ class HttpClient:
                     method,
                     url,
                 )
+                kwargs = {"json": json_body} if json_body is not None else {}
+                if data_body is not None:
+                    kwargs = {"data": data_body}
                 response = session.request(
                     method=method,
                     url=url,
                     params=params,
-                    json=json_body,
                     headers=merged_headers,
                     timeout=self.config.timeout,
+                    **kwargs,
                 )
                 response.raise_for_status()
                 if not response.text.strip():
